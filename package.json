@@ -1,7 +1,7 @@
 {
   "name": "x-desk",
   "private": true,
-  "version": "0.10.1",
+  "version": "0.10.2",
   "type": "module",
   "scripts": {
     "test:security": "node --test tests/security.test.mjs",
