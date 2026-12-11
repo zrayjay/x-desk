@@ -1,16 +1,16 @@
-//! 应用自动升级（方案 A：自研 update.json + 摘要签名 + rename 自替换）。
+//! 应用自动升级：读取本仓库 GitHub Releases，再按原流程自替换 exe。
 //!
-//! 升级清单 `releases/update.json` 紧随市场清单之后扩展：发布侧用同一把
-//! Ed25519 私钥对原始字节做分离签名（`.sig` 文本文件并列上传），客户端以
-//! 内嵌公钥验签（`signing::verify_detached`），通过才信任清单内容——
-//! 清单是唯一安全根，下载物（新版本 zip）的 sha256 均由签名清单背书。
+//! 更新源固定为 `zrayjay/x-desk` 的最新正式发布（`/releases/latest`，不含
+//! 草稿和预发布）。只接受文件名与地址都对得上的
+//! `x-desk-<version>-win-x64.zip` / `x-desk-<version>-win-x64-portable.zip`。
+//! 发布说明用 Release 正文。GitHub 若带了 `sha256:` 摘要就校验，没有则只核
+//! 对文件大小。这里不走官方云的 `update.json` 签名清单。
 //!
-//! 流程（对应文档 §6.2）：
-//!   ① `check_for_update`：拉取 update.json + .sig → 验签 → semver 比较 +
-//!      `minimumUpgradable` 跳级保护 → 平台匹配（便携版优先 portableUrl）→
-//!      广播 `update-available`（版本/说明/大小）。
-//!   ② `download_update`：按清单下载新版本 zip → 边下边算 sha256（与清单
-//!      比对）→ 落 `data_root()/updates/<version>/x-desk.zip` →
+//! 流程：
+//!   ① `check_for_update`：拉 GitHub 最新发布 → semver 比较 →
+//!      平台匹配（便携版用 portable zip）→ 广播 `update-available`。
+//!   ② `download_update`：按发布资产地址下载 zip → 有摘要则比对 sha256 →
+//!      落 `data_root()/updates/<version>/x-desk.zip` →
 //!      写 `data_root()/updates/.pending.json` 标记，广播 `update-ready`。
 //!   ③ `apply_pending_update`：每次启动早期调用（幂等）。无标记直接跳过；
 //!      待应用版本不高于当前版本（如已手动装了更高版）→ 清理过期包防降级；
@@ -39,8 +39,13 @@ use std::time::Duration;
 use tauri::Emitter;
 use tauri::Manager;
 
-/// 更新清单 schema 版本。
+/// 更新清单 schema 版本（内部结构，不再对应远端 update.json）。
 const SCHEMA_VERSION: u32 = 1;
+
+/// 检查更新只看这个仓库的最新正式发布。
+const GITHUB_REPO: &str = "zrayjay/x-desk";
+const GITHUB_LATEST_RELEASE: &str =
+    "https://api.github.com/repos/zrayjay/x-desk/releases/latest";
 
 /// 待应用更新标记文件：`data_root()/updates/.pending.json`
 const PENDING_FILE: &str = ".pending.json";
@@ -192,56 +197,137 @@ fn parse_manifest(bytes: &[u8]) -> Result<UpdateManifest, String> {
     Ok(m)
 }
 
-/// 一次性拉取 URL 内容（字节），非 2xx 视为失败。
-async fn fetch_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+/// GitHub 在国外，跟随系统代理。`net::direct()` 会绕过代理，国内经常连不上。
+fn github_client() -> reqwest::ClientBuilder {
+    reqwest::Client::builder().user_agent("x-desk")
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    #[serde(default)]
+    body: String,
+    #[serde(default)]
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    #[serde(default)]
+    size: u64,
+    browser_download_url: String,
+    #[serde(default)]
+    digest: String,
+}
+
+struct ResolvedAsset {
+    url: String,
+    sha256: String,
+    size: u64,
+}
+
+fn release_version(tag: &str) -> String {
+    let tag = tag.trim();
+    tag.strip_prefix('v')
+        .or_else(|| tag.strip_prefix('V'))
+        .unwrap_or(tag)
+        .to_string()
+}
+
+fn expected_asset_url(version: &str, name: &str) -> String {
+    format!("https://github.com/{GITHUB_REPO}/releases/download/v{version}/{name}")
+}
+
+fn sha256_from_digest(digest: &str) -> String {
+    let hex = digest.trim().strip_prefix("sha256:").unwrap_or("");
+    let hex = hex.trim();
+    if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        hex.to_ascii_lowercase()
+    } else {
+        String::new()
+    }
+}
+
+/// 只收文件名和下载地址都落在本仓库这次发布上的资产。地址对不上视为失败，
+/// 避免清单把下载指到别的主机。
+fn resolve_asset(
+    assets: &[GithubAsset],
+    version: &str,
+    name: &str,
+) -> Result<Option<ResolvedAsset>, String> {
+    let Some(asset) = assets.iter().find(|a| a.name == name) else {
+        return Ok(None);
+    };
+    let expected = expected_asset_url(version, name);
+    if asset.browser_download_url != expected {
+        return Err(format!("更新包地址不是本仓库的发布文件：{name}"));
+    }
+    Ok(Some(ResolvedAsset {
+        url: asset.browser_download_url.clone(),
+        sha256: sha256_from_digest(&asset.digest),
+        size: asset.size,
+    }))
+}
+
+/// 把 GitHub Release JSON 收成原来的内部清单。没有标准 zip 则失败；便携包可选。
+fn manifest_from_github_release(bytes: &[u8]) -> Result<UpdateManifest, String> {
+    let release: GithubRelease =
+        serde_json::from_slice(bytes).map_err(|e| format!("GitHub 发布信息解析失败: {e}"))?;
+    let version = release_version(&release.tag_name);
+    if version.is_empty() {
+        return Err("GitHub 发布缺少版本号".to_string());
+    }
+    let zip_name = format!("x-desk-{version}-win-x64.zip");
+    let portable_name = format!("x-desk-{version}-win-x64-portable.zip");
+    let zip = resolve_asset(&release.assets, &version, &zip_name)?;
+    let portable = resolve_asset(&release.assets, &version, &portable_name)?;
+    let Some(zip) = zip else {
+        return Err("GitHub 发布里没有 Windows 更新包".to_string());
+    };
+    let mut entry = PlatformEntry {
+        url: zip.url,
+        sha256: zip.sha256,
+        size: zip.size,
+        ..PlatformEntry::default()
+    };
+    if let Some(portable) = portable {
+        entry.portable_url = portable.url;
+        entry.portable_sha256 = portable.sha256;
+        entry.portable_size = portable.size;
+    }
+    let mut platforms = std::collections::HashMap::new();
+    platforms.insert("windows-x86_64".to_string(), entry);
+    Ok(UpdateManifest {
+        schema_version: SCHEMA_VERSION,
+        version,
+        minimum_upgradable: String::new(),
+        notes: release.body,
+        platforms,
+    })
+}
+
+/// 拉取本仓库最新正式发布，收成内部清单。返回 `(清单, 原字节)`。
+async fn fetch_manifest(client: &reqwest::Client) -> Result<(UpdateManifest, Vec<u8>), String> {
     let resp = client
-        .get(url)
+        .get(GITHUB_LATEST_RELEASE)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
         .await
-        .map_err(|e| format!("通信失败：{e}"))?;
+        .map_err(|e| format!("拉取 GitHub 发布信息失败：{e}"))?;
     if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        // 升级清单走平台服务端（v0.6.1 起）：4xx/5xx 是 JSON `{error, message}`，
-        // 优先带出服务端的可读 message；包下载（COS 直连）非 JSON 时退回状态码
-        let msg = serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
-            .unwrap_or_else(|| format!("HTTP {status}"));
-        return Err(msg);
+        return Err(format!(
+            "拉取 GitHub 发布信息失败：HTTP {}",
+            resp.status()
+        ));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("读取响应失败: {e}"))?;
-    Ok(bytes.to_vec())
-}
-
-/// 脱敏更新源错误信息：不向用户暴露具体 URL。
-fn sanitize_update_error(mut msg: String, endpoint: &str, sig_url: &str) -> String {
-    for url in [endpoint, sig_url] {
-        msg = msg.replace(url, "(更新源地址)");
-    }
-    msg
-}
-
-/// 更新清单地址（内置常量：平台服务端接口，服务端再代理 COS）。
-fn update_endpoint() -> String {
-    crate::config::update_manifest_url()
-}
-
-/// 拉取更新清单并验签（未验签通过一律不信任）。返回 `(清单, 原字节)`。
-async fn fetch_manifest(client: &reqwest::Client) -> Result<(UpdateManifest, Vec<u8>), String> {
-    let endpoint = update_endpoint();
-    let sig_url = format!("{endpoint}.sig");
-    let content = fetch_bytes(client, &endpoint)
+    let content = resp
+        .bytes()
         .await
-        .map_err(|e| sanitize_update_error(format!("拉取更新清单失败：{e}"), &endpoint, &sig_url))?;
-    let sig = fetch_bytes(client, &sig_url)
-        .await
-        .map_err(|e| sanitize_update_error(format!("拉取清单签名失败：{e}"), &endpoint, &sig_url))?;
-    let sig = String::from_utf8_lossy(&sig).into_owned();
-    crate::signing::verify_detached(&content, &sig)
-        .map_err(|e| format!("更新清单验签失败：{e}"))?;
-    let manifest = parse_manifest(&content)?;
-    Ok((manifest, content))
+        .map_err(|e| format!("读取 GitHub 发布信息失败：{e}"))?;
+    let manifest = manifest_from_github_release(&content)?;
+    Ok((manifest, content.to_vec()))
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -289,7 +375,7 @@ fn is_newer(manifest: &UpdateManifest, current: &str) -> bool {
     true
 }
 
-/// 检查是否有可用更新。验签失败 / 通信失败时**静默**返回"无更新"
+/// 检查是否有可用更新。通信失败或发布信息无效时**静默**返回"无更新"
 /// （记日志不打扰用户），只有真正命中才广播 `update-available`。
 ///
 /// `manual`：是否由用户手动触发（About 页「检查更新」）。手动检查时
@@ -301,8 +387,7 @@ pub async fn check_for_update(
 ) -> Result<UpdateInfo, String> {
     let manual = manual.unwrap_or(false);
     let current = current_version(&app);
-    // 更新清单来自平台服务端（国内）：强制直连，别被用户本地代理带沟里（见 crate::net）
-    let client = crate::net::direct()
+    let client = github_client()
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("HTTP 客户端初始化失败: {e}"))?;
@@ -414,7 +499,7 @@ pub fn snooze_update(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// 下载可用更新（`check_for_update` 命中后调用）。
-/// 重新拉取清单并验签（保证下载依据仍是最新签名清单）→ 取对应平台条目 →
+/// 重新拉取 GitHub 最新发布（保证下载依据仍是当前发布）→ 取对应平台条目 →
 /// 流式下载 → 边下边算 sha256 校验 → 写 `updates/<version>/x-desk.zip` →
 /// 写 `.pending.json` → 广播 `update-ready`。
 ///
@@ -440,10 +525,9 @@ pub async fn download_update(
     }
     let _download_guard = DownloadGuard;
     let current = current_version(&app);
-    // 不设总超时：慢链路（~30KB/s）下载 8.7MB 需数分钟，总超时必然误杀慢而活跃的下载；
-    // 改为连接超时 + 空闲读超时（30s 收不到新数据才断），下面的流式读取同样吃 read_timeout
-    // 安装包由我们自己的分发（COS 国内）提供：同样强制直连（见 crate::net）
-    let client = crate::net::direct()
+    // 不设总超时：慢链路下载会持续数分钟，总超时会误杀仍在传数据的连接。
+    // 只限制连接和空闲读（30s 收不到新数据才断）。
+    let client = github_client()
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(30))
         .build()
@@ -455,7 +539,7 @@ pub async fn download_update(
     const MAX_ATTEMPTS: u32 = 8;
     const RETRY_DELAY: Duration = Duration::from_secs(2);
 
-    // 清单 + 签名两次 GET：接入层瞬时异常（一次 404/超时）不该让整单失败，轻量重试兜底
+    // 拉取发布信息：接入层瞬时异常（一次 404/超时）不该让整单失败，轻量重试兜底
     const MANIFEST_ATTEMPTS: u32 = 3;
     let (manifest, _) = {
         let mut last_err = String::new();
@@ -1096,6 +1180,67 @@ mod tests {
     fn rejects_missing_version() {
         let json = serde_json::json!({ "schemaVersion": 1, "platforms": {} });
         assert!(parse_manifest(&serde_json::to_vec(&json).unwrap()).is_err());
+    }
+
+    #[test]
+    fn github_release_becomes_manifest() {
+        let json = serde_json::json!({
+            "tag_name": "v0.10.4",
+            "body": "安装包可从 GitHub 更新",
+            "assets": [
+                {
+                    "name": "x-desk-0.10.4-win-x64-setup.exe",
+                    "size": 9,
+                    "browser_download_url": "https://github.com/zrayjay/x-desk/releases/download/v0.10.4/x-desk-0.10.4-win-x64-setup.exe"
+                },
+                {
+                    "name": "x-desk-0.10.4-win-x64.zip",
+                    "size": 1024,
+                    "browser_download_url": "https://github.com/zrayjay/x-desk/releases/download/v0.10.4/x-desk-0.10.4-win-x64.zip",
+                    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                },
+                {
+                    "name": "x-desk-0.10.4-win-x64-portable.zip",
+                    "size": 2048,
+                    "browser_download_url": "https://github.com/zrayjay/x-desk/releases/download/v0.10.4/x-desk-0.10.4-win-x64-portable.zip",
+                    "digest": "sha256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+                }
+            ]
+        });
+        let m = manifest_from_github_release(&serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_eq!(m.version, "0.10.4");
+        assert_eq!(m.notes, "安装包可从 GitHub 更新");
+        let e = m.platforms.get("windows-x86_64").unwrap();
+        assert_eq!(e.size, 1024);
+        assert_eq!(e.portable_size, 2048);
+        assert_eq!(
+            e.sha256,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        assert!(e.portable_sha256.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+        assert!(!e.url.contains("setup.exe"));
+    }
+
+    #[test]
+    fn github_release_rejects_foreign_url() {
+        let json = serde_json::json!({
+            "tag_name": "v0.10.4",
+            "assets": [{
+                "name": "x-desk-0.10.4-win-x64.zip",
+                "size": 10,
+                "browser_download_url": "https://evil.example/x-desk-0.10.4-win-x64.zip"
+            }]
+        });
+        assert!(manifest_from_github_release(&serde_json::to_vec(&json).unwrap()).is_err());
+    }
+
+    #[test]
+    fn github_release_requires_windows_zip() {
+        let json = serde_json::json!({
+            "tag_name": "v0.10.4",
+            "assets": []
+        });
+        assert!(manifest_from_github_release(&serde_json::to_vec(&json).unwrap()).is_err());
     }
 
     #[test]

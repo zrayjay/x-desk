@@ -570,7 +570,9 @@ pub fn market_install_url() -> String {
     format!("{}{MARKET_INSTALL_PATH}", server_base(&load()))
 }
 
-/// 应用升级清单地址（平台服务端接口，`.sig` 为同级 `{url}.sig`）。
+/// 旧的平台升级清单地址。检查更新已改读 GitHub Releases，函数不再被调用；
+/// 路径常量仍用于把老配置文件里的地址改写成同一形式。
+#[allow(dead_code)]
 pub fn update_manifest_url() -> String {
     format!("{}{UPDATE_MANIFEST_PATH}", server_base(&load()))
 }
