@@ -168,10 +168,6 @@ src-tauri/src/
 <img width="1400" height="933" alt="launcher" src="https://github.com/user-attachments/assets/c3e827c0-fcb4-4cec-ad5e-789cf8669bff" />
 <img width="1400" height="933" alt="extensions" src="https://github.com/user-attachments/assets/6ddd20ce-b35c-4db0-8a37-cd1c4439dab1" />
 
-## 💬 交流群
-
-使用中遇到问题、有功能建议，或想交流效率工具心得，欢迎加入微信群：[点击加入微信群](https://docs.qq.com/doc/DRnBVSGREUm1qUkJZ)
-
 ## 📄 License
 
 MIT
