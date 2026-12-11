@@ -1858,6 +1858,13 @@ export function useStore() {
     await tauriApi.saveConfig(state.config)
   }
 
+  /** 官方云根地址。在 store 内写入，避免组件侧只读配置无法赋值。 */
+  async function setServerUrl(value: string) {
+    state.config.server_url = value
+    if (!isTauri()) return
+    await tauriApi.saveConfig(state.config)
+  }
+
   /** AI 对话面板透明度（0.5–1.0） */
   async function setChatPanelOpacity(value: number) {
     state.config.chat_panel_opacity = Math.min(1, Math.max(0.5, value))
@@ -2441,6 +2448,7 @@ export function useStore() {
     setClockQuote,
   setChatModels,
   setAgentSettings,
+  setServerUrl,
   setChatPanelOpacity,
   setChatPanelSide,
   setChatWindowMode,

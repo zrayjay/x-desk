@@ -471,9 +471,8 @@ async function saveCloud() {
     return
   }
   cloudSaving.value = true
-  store.state.config.server_url = next
   try {
-    if (isTauri()) await tauriApi.saveConfig(store.state.config)
+    await store.setServerUrl(next)
     cloudUrl.value = next
     showToast('官方云地址已保存。如果之前登过账号，请重新登录。')
     await loadAccount()
