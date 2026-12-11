@@ -38,7 +38,7 @@ jobs:
         run: npm ci
 
       - name: Build release binary
-        run: npm run tauri:build -- --no-bundle
+        run: npm run tauri:build -- --bundles nsis
 
       - name: Package win-x64 zip
         id: package
@@ -62,6 +62,12 @@ jobs:
           $portableZip = "x-desk-$version-win-x64-portable.zip"
           Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath $portableZip -Force
           Write-Output "portable_zip_name=$portableZip" >> $env:GITHUB_OUTPUT
+
+          $setup = Get-ChildItem -Path src-tauri/target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
+          if (-not $setup) { Write-Error "未找到 NSIS 安装包" }
+          $setupName = "x-desk-$version-win-x64-setup.exe"
+          Copy-Item $setup.FullName $setupName -Force
+          Write-Output "setup_name=$setupName" >> $env:GITHUB_OUTPUT
 
       - name: Extract release notes from RELEASE_NOTES.md
         shell: pwsh
@@ -92,7 +98,8 @@ jobs:
           name: 'x-desk ${{ github.ref_name }}'
           body_path: release_notes.md
           files: |
+            ${{ steps.package.outputs.setup_name }}
             ${{ steps.package.outputs.zip_name }}
             ${{ steps.package.outputs.portable_zip_name }}
-          draft: true
+          draft: false
           prerelease: false

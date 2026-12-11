@@ -1,3 +1,7 @@
+# v0.10.3 发布说明
+
+增加 Windows 安装包。下载 `x-desk-0.10.3-win-x64-setup.exe`，双击安装后，可以从开始菜单或桌面上的 Desk 打开。
+
 # v0.10.2 发布说明
 
 Windows 桌面版。标准包解压后运行 `x-desk.exe`，数据在用户目录。便携包带 `portable` 标志，数据跟 exe 放在一起。
