@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Desk</title>
+    <script>
+      // 所有窗口（主窗口 + 各浮窗）复用同一 index.html，但启动欢迎页 #boot-splash 只应在主窗口显示。
+      // 这里用「白名单」判定：只要 label 不是 'main' 就隐藏 splash。
+      // 切勿改回「黑名单」（逐个罗列浮窗 label）——那样每次新增浮窗都要回来补列表，
+      // 漏加就会让新浮窗闪出「欢迎回来」欢迎页（历史上已因此出现过 bug）。
+      // 非 Tauri 环境（浏览器预览）无 __TAURI_INTERNALS__，回退 'main' 即主窗口行为。
+      try {
+        var wl = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.metadata
+          ? window.__TAURI_INTERNALS__.metadata.currentWindow.label
+          : 'main'
+        if (typeof wl === 'string' && wl !== 'main') {
+          document.documentElement.setAttribute('data-no-splash', '')
+        }
+      } catch (e) {}
+    </script>
+    <style>
+      /* 便签浮窗不显示启动欢迎页（head 内联脚本标记 data-no-splash） */
+      html[data-no-splash] #boot-splash {
+        display: none;
+      }
+      /* 启动欢迎页：内联在 index.html，HTML 一解析即显示（早于 Vue 挂载），数据就绪后由前端淡出移除。
+         渐变背景首帧即不透明铺满，盖住后挂载的主界面（否则 Vue 挂载会透过半透明欢迎页闪现）；
+         只对文字做淡入，观感平滑且无界面闪现。 */
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 22px;
+        background: transparent;
+        transition: opacity 0.4s ease-out;
+        user-select: none;
+        font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      }
+      #boot-splash::before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        background:
+          radial-gradient(1200px 800px at 20% -10%, rgba(255, 255, 255, 0.28), transparent 60%),
+          linear-gradient(120deg, #a5b4fc 0%, #93c5fd 33%, #a5f3fc 66%, #fbcfe8 100%);
+      }
+      #boot-splash.hide {
+        opacity: 0;
+        pointer-events: none;
+      }
+      #boot-splash .welcome {
+        position: relative;
+        z-index: 1;
+        font-size: clamp(56px, 10vw, 108px);
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        color: #fff;
+        text-shadow: 0 4px 24px rgba(37, 42, 99, 0.5);
+        opacity: 0;
+        animation: splash-fade-in 0.5s ease-out 0.12s forwards;
+      }
+      #boot-splash .wave {
+        display: inline-block;
+        animation: splash-wave 2.6s ease-in-out infinite;
+      }
+      #boot-splash .wave:nth-child(2) { animation-delay: 0.12s; }
+      #boot-splash .wave:nth-child(3) { animation-delay: 0.24s; }
+      #boot-splash .wave:nth-child(4) { animation-delay: 0.36s; }
+      @keyframes splash-fade-in {
+        from { opacity: 0; }
+        to { opacity: 1; }
+      }
+      @keyframes splash-wave {
+        0%, 100% { transform: translateY(0); }
+        25% { transform: translateY(-11px); }
+        50% { transform: translateY(6px); }
+        75% { transform: translateY(-6px); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #boot-splash .welcome,
+        #boot-splash .wave { animation: none; opacity: 1; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="boot-splash" aria-hidden="true">
+      <div class="welcome"><span class="wave">欢</span><span class="wave">迎</span><span class="wave">回</span><span class="wave">来</span></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,153 @@
+name: Release (macOS)
+
+# macOS 构建，与 Windows 发版（release.yml）彻底分开的两条通道：
+#
+# 为什么分开：
+#   1. macOS runner 在 GitHub 上排队紧张，和 tag 自动触发的 Windows 发版串在一起时，
+#      mac 的排队/失败会把整次发版拖红，Windows 包也跟着进不了 Release；
+#   2. 两个平台的产物形态不同（Windows 是裸 exe 打 zip，macOS 是 .app 目录 + dmg）。
+#
+# 为什么只手动触发：
+#   - 分支（如 feat/macos）也要能出 mac 包，但 tag 全局唯一，分支上打 vX.Y.Z 会和主线
+#     冲突，所以入口必须是 workflow_dispatch 而不是 push tags；
+#   - 手动触发 = 你只在方便的时候占用 mac runner。
+#
+# ⚠️ 为什么只用 macos-13（Intel）却要出两种架构：
+#   实测（2026-12-09，本仓库 PUBLIC）`runs-on: macos-14` 直接被 GitHub 拒绝：
+#     The configuration 'macos-14-arm64-us-default' is not supported
+#   arm64 标准 runner 在当前账户/仓库下无法分配（不是 YAML 写法问题，是 GitHub 侧
+#   的内部分配配置名）。所以 arm64 只能在 Intel runner 上**交叉编译**：
+#     rustup target add aarch64-apple-darwin
+#     tauri build --target aarch64-apple-darwin
+#   `--target` 会同时作用于 cargo 与 bundler，产物落在 target/<triple>/release/bundle/。
+#   若哪天 macos-14 可用，可把 arm64 那条改回原生 runner（更快，且不必交叉链接）。
+#
+# 用法：
+#   Actions → Release (macOS) → Run workflow → 选分支（如 feat/macos）→ Run
+#   产物在 run 页面底部 Artifacts（x-desk-macos）：
+#     x-desk-<ver>-mac-x64.app.zip / .dmg       ← Intel
+#     x-desk-<ver>-mac-arm64.app.zip / .dmg     ← Apple Silicon（交叉编译，失败不阻塞 x64）
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: '要构建的分支/提交（留空 = 触发时选中的分支）'
+        required: false
+        default: ''
+      release_tag:
+        description: '可选：把产物挂到该 tag 的 GitHub Release（如 v0.10.1，留空则只留 Artifact）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write # 仅 release_tag 非空时用到（向已有 Release 追加资产）
+
+jobs:
+  build:
+    runs-on: macos-13 # Intel x64；arm64 标准 runner 本仓库被拒（见文件头）
+    # 两种架构各要一次 Rust 全量编译，单架构约 20~30 分钟 ⇒ 留足余量
+    timeout-minutes: 90
+    concurrency:
+      group: release-macos-${{ github.ref }}
+      cancel-in-progress: false
+
+    env:
+      # 交叉编译 arm64 时 Tauri/cargo 需要知道目标三元组
+      ARM_TARGET: aarch64-apple-darwin
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # 留空时构建触发时选中的分支（分支上跑就编分支代码，不会误编 master）
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          # 与 Windows 缓存分开；两种架构共用一个 job，缓存 key 不必再分
+          key: macos-build
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build x64 (native)
+        # tauri.conf.json 的 bundle.targets 已是 ["app","dmg"]
+        run: npm run tauri:build -- --bundles app,dmg
+
+      - name: Add arm64 target
+        run: rustup target add aarch64-apple-darwin
+
+      - name: Build arm64 (cross-compile)
+        # 交叉编译失败不阻塞 x64：产物先保住，日志里能看到真实原因
+        continue-on-error: true
+        run: npm run tauri:build -- --target aarch64-apple-darwin --bundles app,dmg
+
+      - name: Package artifacts
+        id: package
+        run: |
+          set -euo pipefail
+          VER=$(node -p "require('./package.json').version")
+          NATIVE="src-tauri/target/release/bundle"
+          CROSS="src-tauri/target/aarch64-apple-darwin/release/bundle"
+
+          pack() {
+            local kind="$1" arch="$2" dir="$3"
+            local app="$dir/macos/x-desk.app"
+            if [ ! -d "$app" ]; then
+              echo "::warning::缺少 $kind 产物：$app"
+              return 0
+            fi
+            # .app 是目录，Release 资产必须是文件 ⇒ ditto 保留包内权限/符号链接
+            ditto -c -k --sequesterRsrc --keepParent "$app" "x-desk-${VER}-mac-${arch}.app.zip"
+            local dmg
+            dmg=$(ls "$dir/dmg"/*.dmg 2>/dev/null | head -n1 || true)
+            if [ -n "$dmg" ]; then
+              cp "$dmg" "x-desk-${VER}-mac-${arch}.dmg"
+            else
+              echo "::warning::$kind 未生成 dmg，仅上传 .app.zip"
+            fi
+            # 打印二进制真实架构（交叉编译时最该核对的一项）
+            lipo -info "$app/Contents/MacOS/x-desk" || true
+          }
+
+          pack "x64"   "x64"   "$NATIVE"
+          pack "arm64" "arm64" "$CROSS"
+
+          ls -lh x-desk-* || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: x-desk-macos
+          path: |
+            x-desk-*-mac-x64.app.zip
+            x-desk-*-mac-x64.dmg
+            x-desk-*-mac-arm64.app.zip
+            x-desk-*-mac-arm64.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Append to release (optional)
+        if: ${{ inputs.release_tag != '' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          files: |
+            x-desk-*-mac-x64.app.zip
+            x-desk-*-mac-x64.dmg
+            x-desk-*-mac-arm64.app.zip
+            x-desk-*-mac-arm64.dmg
+          # 不覆盖 Win 侧写入的正文，只追加资产
+          fail_on_unmatched_files: false
