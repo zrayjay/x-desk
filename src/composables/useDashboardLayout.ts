@@ -210,7 +210,7 @@ export const DASH_MODULES: DashModuleDef[] = [
     id: 'recent',
     title: '最近使用',
     defaultVariant: 'bar',
-    variants: [v('bar', '通栏', 3, 1, 12, 3, '最近启动的应用，窄格换行、格子越大显示越多')],
+    variants: [v('bar', '通栏', 3, 1, 12, 3, '已添加的速达都会显示，打开过的排在前面；格子越大显示越多')],
   },
 ]
 

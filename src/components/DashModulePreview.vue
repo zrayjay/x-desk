@@ -565,8 +565,8 @@ const kind = computed(() => {
         </div>
       </div>
       <div v-else class="empty">
-        <p class="empty-title">暂无最近使用</p>
-        <p class="empty-sub">启动过的项目会出现在这里</p>
+        <p class="empty-title">还没有速达</p>
+        <p class="empty-sub">在速达里添加后会出现在这里</p>
       </div>
     </template>
 

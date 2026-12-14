@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject } from 'vue'
 import { Flame, Globe } from 'lucide-vue-next'
 import { useStore } from '../stores/workbench'
 import type { Resource } from '../api/tauri'
 import { iconSrc, accentOf, useResourceIcon } from '../composables/useResourceIcon'
 import { isTargetMissingError } from '../utils/launchError'
+import { recentResources } from '../utils/recentResources'
 
 // 标题可由工作台自定义布局覆盖：title = 自定义文案，hideTitle = 关闭标题行
 defineProps<{ title?: string; hideTitle?: boolean }>()
@@ -17,51 +18,7 @@ const showToast = inject<(msg: string, action?: { label: string; onClick: () => 
   () => {},
 )
 
-// ---- 尺寸自适应：卡片最小宽 72px、间距 10px，按容器实际宽×高算能放几张就显示几张 ----
-// 列数公式与 .rb-body 的 repeat(auto-fill, minmax(72px, 1fr)) 一致（auto-fill 按 min 计数），
-// 富余宽度由 1fr 均摊进每张卡——任意窗口宽度下整行铺满，不再固定 72px 除不尽留行尾空格；
-// 窄格（如 3×1）只显示一行几个；格子加高变宽后自动换行、按行数多显示（3×3 = 3 列 × 3 行）
-const CHIP_W = 72
-const CHIP_H = 80
-const GAP = 10
-const bodyRef = ref<HTMLElement | null>(null)
-const visibleCount = ref(10)
-let resizeObserver: ResizeObserver | null = null
-
-function recomputeVisible() {
-  const el = bodyRef.value
-  if (!el) return
-  const w = el.clientWidth
-  const h = el.clientHeight
-  if (w <= 0) return
-  const cols = Math.max(1, Math.floor((w + GAP) / (CHIP_W + GAP)))
-  // 高度还没量到（首帧）时先按一行算，下一帧 ResizeObserver 会纠正
-  const rows = h > 0 ? Math.max(1, Math.floor((h + GAP) / (CHIP_H + GAP))) : 1
-  visibleCount.value = cols * rows
-}
-
-watch(bodyRef, (el) => {
-  resizeObserver?.disconnect()
-  if (el) {
-    resizeObserver = new ResizeObserver(recomputeVisible)
-    resizeObserver.observe(el)
-  }
-  recomputeVisible()
-})
-onBeforeUnmount(() => {
-  resizeObserver?.disconnect()
-  resizeObserver = null
-})
-
-const recent = computed<Resource[]>(() =>
-  [...store.state.resources]
-    .filter((r) => r.last_launched_at)
-    .sort(
-      (a, b) =>
-        new Date(b.last_launched_at!).getTime() - new Date(a.last_launched_at!).getTime(),
-    )
-    .slice(0, visibleCount.value),
-)
+const recent = computed<Resource[]>(() => recentResources(store.state.resources, Infinity))
 
 // ---- 图标渲染（与 Suda 共用 useResourceIcon，保证一致） ----
 const { onIconError, showImageIcon, showWebFallbackIcon, iconText, fileIconOf, accentFor } =
@@ -89,7 +46,7 @@ async function onOpen(r: Resource) {
       </h3>
     </header>
 
-    <div v-if="recent.length" ref="bodyRef" class="rb-body">
+    <div v-if="recent.length" class="rb-body">
       <div
         v-for="r in recent"
         :key="r.id"
@@ -132,7 +89,7 @@ async function onOpen(r: Resource) {
     </div>
 
     <div v-else class="rb-empty">
-      <p class="rb-empty-text">暂无最近使用</p>
+      <p class="rb-empty-text">还没有速达</p>
       <button class="ghost-btn rb-empty-btn" type="button" @click="emit('goSuda')">
         去速达添加
       </button>
@@ -166,8 +123,8 @@ async function onOpen(r: Resource) {
 .rb-body {
   flex: 1;
   min-height: 0;
-  /* auto-fill 按 minmax 下限 72px 计列数（与上方 JS 公式一致），富余宽度经 1fr 均摊进每卡，
-     任意容器宽下整行铺满；行高固定 80px 与 recomputeVisible 的行数口径一致 */
+  /* auto-fill 按 minmax 下限 72px 计列数，富余宽度经 1fr 均摊进每卡；
+     超出卡片高度的换行后可滚动 */
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(72px, 1fr));
   grid-auto-rows: 80px;

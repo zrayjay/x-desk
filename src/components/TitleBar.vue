@@ -7,6 +7,7 @@ import { useStore } from '../stores/workbench'
 import { useTitlebarWidget } from '../composables/useTitlebarWidget'
 import type { TitlebarSegment, TitlebarWidget } from '../composables/useTitlebarWidget'
 import TitlebarSegments from './TitlebarSegments.vue'
+import TitlebarStatus from './TitlebarStatus.vue'
 
 const store = useStore()
 const { widgets: extWidgets, sendAction } = useTitlebarWidget()
@@ -38,6 +39,8 @@ const placedWidgets = computed(() => {
     return e ? [{ pos, extId: e.extId, widget: e.widget }] : []
   })
 })
+
+const centerTaken = computed(() => placedWidgets.value.some((w) => w.pos === 'center'))
 
 /** media 档进度 0..=1（无时长 = 直播流，隐藏进度线） */
 function mediaProgress(w: TitlebarWidget): number {
@@ -170,6 +173,7 @@ function close() {
     <div class="window-title">
       <span class="title-text">Desk</span>
     </div>
+    <TitlebarStatus :aside="centerTaken" />
     <!-- 扩展标题栏小部件：media（媒体控制档）/ status（通用信息档），由常驻扩展经
          titlebar.set 推上标题栏。三个显示位（左/中/右）最多同显 3 个，位置由用户在
          设置 → 外观调整（缺省居中），同位后到者胜。按钮点击经 titlebar.action 定向

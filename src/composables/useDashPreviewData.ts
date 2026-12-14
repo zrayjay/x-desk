@@ -14,6 +14,7 @@ import {
   type DueBadge,
 } from '../utils/todoSchedule'
 import { sudaCustomConfigured, sudaCustomItems } from '../utils/sudaCustom'
+import { recentResources } from '../utils/recentResources'
 import { resolveSysmonMetrics, sysmonMetricDisplay } from '../utils/sysmonMetrics'
 import type { Countdown, Note, Resource, SudaCustomModuleConfig, Todo } from '../api/tauri'
 
@@ -288,16 +289,8 @@ const todoOverdueMarks = computed(() => {
   return set
 })
 
-// ---- 最近使用（有启动记录 → last_launched_at 倒序，同 RecentBar）----
-const recentList = computed<Resource[]>(() =>
-  store.state.resources
-    .filter((r) => r.last_launched_at)
-    .sort(
-      (a, b) =>
-        new Date(b.last_launched_at!).getTime() - new Date(a.last_launched_at!).getTime(),
-    )
-    .slice(0, 20),
-)
+// ---- 最近使用（打开过的在前，没打开过的接在后面，同 RecentBar）----
+const recentList = computed<Resource[]>(() => recentResources(store.state.resources, Infinity))
 
 // ---- 自定义速达槽位（suda1..4）----
 // 槽位数据按 modId 各不相同，做不成模块级共享 computed；这里只提供取数函数，
