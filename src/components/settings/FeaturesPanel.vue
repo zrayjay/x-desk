@@ -509,7 +509,7 @@ onMounted(() => {
           <div class="setting-row">
             <div class="setting-info">
               <span class="setting-name">天气城市</span>
-              <span class="setting-desc">手动输入城市名（已内置全国主要城市，精确匹配）；IP 自动定位仅供参考、可能不准</span>
+              <span class="setting-desc">手动输入城市名（已内置全国主要城市）。自动定位按当前网络判断城市</span>
             </div>
             <div class="weather-edit">
               <input

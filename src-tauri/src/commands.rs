@@ -5824,6 +5824,17 @@ pub async fn get_weather() -> Result<Option<crate::online::WeatherCurrent>, Stri
     Ok(Some(weather))
 }
 
+/// 已保存的天气城市是不是旧 IP 库的结果（例如把深圳标成广州）。
+#[tauri::command]
+pub fn weather_location_needs_refresh() -> bool {
+    let config = config::load();
+    crate::online::should_refresh_ip_location(
+        &config.weather_city,
+        config.weather_lat,
+        config.weather_lng,
+    )
+}
+
 /// 随机获取一条名言（hitokoto）
 #[tauri::command]
 pub async fn get_quote() -> Result<crate::online::Quote, String> {

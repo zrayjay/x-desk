@@ -38,6 +38,8 @@ pub struct GeoLocation {
 const CONNECTIVITY_URL: &str = "https://www.baidu.com";
 const WEATHER_URL: &str = "https://api.open-meteo.com/v1/forecast";
 const GEOCODE_URL: &str = "https://geocoding-api.open-meteo.com/v1/search";
+/// 国内 IP 库。ipwho.is 把广东电信的深圳出口标成广州，坐标也落在广州。
+const IPIP_LOCATE_URL: &str = "https://myip.ipip.net/json";
 const IP_LOCATE_URL: &str = "https://ipwho.is/";
 const QUOTE_URL: &str = "https://v1.hitokoto.cn/";
 const USER_AGENT: &str = "Desk/0.1 (local-first desktop dashboard)";
@@ -363,8 +365,71 @@ async fn geocode_remote(name: &str) -> Result<GeoLocation, String> {
     })
 }
 
-/// IP → 经纬度（HTTPS，一次性定位，结果本地固化）。
+/// 已保存的城市是不是用户在本地城市表里亲手选定的。
+/// 旧的 IP 定位会把深圳标成广州，坐标又和城市表里的广州对不上，这种情况要重查。
+pub fn should_refresh_ip_location(city: &str, lat: f64, lng: f64) -> bool {
+    if lat == 0.0 || lng == 0.0 {
+        return false;
+    }
+    if city.contains('·') || city.chars().any(|c| c.is_ascii_alphabetic()) {
+        return true;
+    }
+    match lookup_city(city) {
+        Some((_, clat, clng)) => (lat - clat).abs() > 0.005 || (lng - clng).abs() > 0.005,
+        None => false,
+    }
+}
+
+/// IP → 城市。优先国内地址库，再落到本地城市表的坐标；失败才用 ipwho.is。
 pub async fn ip_locate() -> Result<GeoLocation, String> {
+    match ipip_locate().await {
+        Ok(loc) => Ok(loc),
+        Err(err) => {
+            log::warn!("国内 IP 定位失败，改用备用源：{err}");
+            ipwho_locate().await
+        }
+    }
+}
+
+async fn ipip_locate() -> Result<GeoLocation, String> {
+    let c = client(10)?;
+    let resp = c
+        .get(IPIP_LOCATE_URL)
+        .send()
+        .await
+        .map_err(|e| format!("IP 定位请求失败: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("IP 定位接口返回 {}", resp.status()));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("IP 定位解析失败: {}", e))?;
+    parse_ipip_location(&body)
+}
+
+fn parse_ipip_location(body: &serde_json::Value) -> Result<GeoLocation, String> {
+    if body["ret"].as_str() != Some("ok") {
+        return Err("IP 定位失败".into());
+    }
+    let parts = body["data"]["location"]
+        .as_array()
+        .ok_or("定位结果缺少城市")?;
+    let city = parts.get(2).and_then(|v| v.as_str()).unwrap_or("").trim();
+    let region = parts.get(1).and_then(|v| v.as_str()).unwrap_or("").trim();
+    let name = if city.is_empty() { region } else { city };
+    if name.is_empty() {
+        return Err("定位结果没有城市".into());
+    }
+    let (city, lat, lng) = lookup_city(name).ok_or_else(|| format!("未识别的城市「{name}」"))?;
+    Ok(GeoLocation {
+        name: city.to_string(),
+        lat,
+        lng,
+    })
+}
+
+async fn ipwho_locate() -> Result<GeoLocation, String> {
     let c = client(10)?;
     let resp = c
         .get(IP_LOCATE_URL)
@@ -447,6 +512,16 @@ mod tests {
         assert!(IP_LOCATE_URL.starts_with("https://"));
         let location = parse_ip_location(&serde_json::json!({"success": true, "latitude": 31.2, "longitude": 121.5, "city": "上海", "country_code": "CN"})).unwrap();
         assert_eq!(location.name, "上海·CN");
+        let shenzhen = parse_ipip_location(&serde_json::json!({
+            "ret": "ok",
+            "data": { "location": ["中国", "广东", "深圳", "", "电信"] }
+        }))
+        .unwrap();
+        assert_eq!(shenzhen.name, "深圳");
+        assert!((shenzhen.lat - 22.54).abs() < 0.001);
+        assert!(should_refresh_ip_location("广州", 23.1167, 113.253));
+        assert!(!should_refresh_ip_location("广州", 23.13, 113.26));
+        assert!(should_refresh_ip_location("Guangzhou·CN", 23.12, 113.25));
         assert!(parse_ip_location(&serde_json::json!({"success": false})).is_err());
         assert!(parse_ip_location(&serde_json::json!({"success": true, "latitude": 999, "longitude": 1})).is_err());
     }

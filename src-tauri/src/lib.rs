@@ -1472,6 +1472,7 @@ pub fn run() {
             commands::get_quote,
             commands::set_weather_city,
             commands::locate_weather_by_ip,
+            commands::weather_location_needs_refresh,
             floating_ball::floating_ball_get_state,
             floating_ball::floating_ball_save_settings,
             floating_ball::floating_ball_drag_begin,

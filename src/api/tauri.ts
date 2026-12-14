@@ -2006,6 +2006,7 @@ export const tauriApi = {
   getQuote: () => invoke<Quote>('get_quote'),
   setWeatherCity: (city: string) => invoke<GeoLocation>('set_weather_city', { city }),
   locateWeatherByIp: () => invoke<GeoLocation>('locate_weather_by_ip'),
+  weatherLocationNeedsRefresh: () => invoke<boolean>('weather_location_needs_refresh'),
   // ---- 扩展系统 ----
   listExtensions: () => invoke<ExtensionEntry[]>('list_extensions'),
   extensionsStamp: () => invoke<number>('extensions_stamp'),

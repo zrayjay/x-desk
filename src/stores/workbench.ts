@@ -2196,6 +2196,10 @@ export function useStore() {
       return
     }
     try {
+      if (await tauriApi.weatherLocationNeedsRefresh()) {
+        await locateWeatherByIp()
+        return
+      }
       state.weather = await tauriApi.getWeather()
     } catch {
       // 网络失败：保留旧值，天气卡不因单次抖动闪烁
