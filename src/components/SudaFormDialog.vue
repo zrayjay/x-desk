@@ -2,12 +2,13 @@
 import { computed, onBeforeUnmount, onMounted, ref, toRef, watch } from 'vue'
 import { open } from '@tauri-apps/plugin-dialog'
 import { Eye, EyeOff, FolderOpen, ImageDown, ImagePlus, Link } from 'lucide-vue-next'
-import { isTauri, tauriApi, type Resource } from '../api/tauri'
+import { isTauri, tauriApi, type InstalledAppInfo, type Resource } from '../api/tauri'
 import { categorize } from '../utils/categories'
 import { useFocusTrap } from '../composables/useFocusTrap'
 import { useStore } from '../stores/workbench'
 import { deriveFaviconUrl, normalizeWebUrl } from '../utils/web'
 import AppSelect, { type AppSelectOption } from './AppSelect.vue'
+import InstalledAppPicker from './InstalledAppPicker.vue'
 
 const store = useStore()
 
@@ -68,6 +69,9 @@ const showRemark = ref(false)
 const remarkLoaded = ref(true)
 const isDir = ref(false)
 const error = ref('')
+/** 上一次由「选程序」自动填入的名称和图标。用户没改过就跟着新选择更新。 */
+const autoName = ref('')
+const autoIcon = ref('')
 const cardRef = ref<HTMLElement | null>(null)
 const nameInputRef = ref<HTMLInputElement | null>(null)
 
@@ -109,7 +113,7 @@ const zoneValue = computed<string>({
 const isExtractedIcon = computed(() => /\.(png|jpg|jpeg|ico|gif|webp)$/i.test(icon.value))
 const targetLabel = computed(() => {
   if (kind.value === 'file') return isDir.value ? '文件夹路径' : '文件路径'
-  if (kind.value === 'app') return '程序路径'
+  if (kind.value === 'app') return '程序'
   return '网址'
 })
 
@@ -130,6 +134,8 @@ watch(
   (v) => {
     if (!v) return
     error.value = ''
+    autoName.value = ''
+    autoIcon.value = ''
     showRemark.value = false
     if (props.editing) {
       kind.value = props.editing.kind === 'file' ? 'file' : props.editing.kind
@@ -219,8 +225,7 @@ async function pickTarget() {
     target.value = file
     try {
       const info = await tauriApi.parseDroppedPath(file)
-      if (!name.value.trim()) name.value = info.name
-      if (!icon.value.trim()) icon.value = info.icon ?? ''
+      applyAutoIdentity(info.name, info.icon)
     } catch {
       // 解析失败时仅保留手动填写的路径
     }
@@ -249,6 +254,23 @@ async function pickIcon() {
   }
 }
 
+function applyAutoIdentity(nextName: string, nextIcon: string | null) {
+  if (!name.value.trim() || name.value === autoName.value) {
+    name.value = nextName
+    autoName.value = nextName
+  }
+  const iconValue = nextIcon ?? ''
+  if (!icon.value.trim() || icon.value === autoIcon.value) {
+    icon.value = iconValue
+    autoIcon.value = iconValue
+  }
+}
+
+function onPickInstalled(app: InstalledAppInfo) {
+  target.value = app.target
+  applyAutoIdentity(app.name, app.icon)
+}
+
 function submit() {
   const trimmedName = name.value.trim()
   let trimmedTarget = target.value.trim()
@@ -263,7 +285,7 @@ function submit() {
   }
   if (!trimmedTarget) {
     if (kind.value === 'file') error.value = '请选择文件或文件夹'
-    else if (kind.value === 'app') error.value = '请输入程序路径'
+    else if (kind.value === 'app') error.value = '请选择一个程序'
     else error.value = '请输入网址'
     return
   }
@@ -389,27 +411,36 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             </div>
           </div>
 
-          <!-- 目标 -->
-          <label class="field-label">{{ targetLabel }}</label>
-          <div class="input-with-btn">
-            <input
-              v-model="target"
-              class="field-input"
-              type="text"
-              :readonly="kind === 'file'"
-              :placeholder="targetPlaceholder"
-              @keydown="onKeydown"
-              @blur="normalizeWebTarget"
-            />
-            <button
-              class="input-btn"
-              :title="kind === 'web' ? '自动抓取图标' : '选择'"
-              @click="pickTarget"
-            >
-              <ImageDown v-if="kind === 'web'" :size="15" :stroke-width="1.8" />
-              <FolderOpen v-else :size="15" :stroke-width="1.8" />
-            </button>
-          </div>
+          <!-- 本地程序：按名称从已安装列表里选，路径由所选程序带出 -->
+          <template v-if="kind === 'app'">
+            <label class="field-label">选择程序</label>
+            <InstalledAppPicker :selected-target="target" @select="onPickInstalled" @browse="pickTarget" />
+            <p v-if="target" class="app-chosen" :title="target">{{ target }}</p>
+          </template>
+
+          <!-- 网页 / 文件仍直接填地址或选路径 -->
+          <template v-else>
+            <label class="field-label">{{ targetLabel }}</label>
+            <div class="input-with-btn">
+              <input
+                v-model="target"
+                class="field-input"
+                type="text"
+                :readonly="kind === 'file'"
+                :placeholder="targetPlaceholder"
+                @keydown="onKeydown"
+                @blur="normalizeWebTarget"
+              />
+              <button
+                class="input-btn"
+                :title="kind === 'web' ? '自动抓取图标' : '选择'"
+                @click="pickTarget"
+              >
+                <ImageDown v-if="kind === 'web'" :size="15" :stroke-width="1.8" />
+                <FolderOpen v-else :size="15" :stroke-width="1.8" />
+              </button>
+            </div>
+          </template>
 
           <!-- 文件/文件夹切换（仅 file 类型） -->
           <div v-if="kind === 'file'" class="dir-toggle">
@@ -767,6 +798,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 }
 .cat-pill.active .cat-pill-ancestor {
   color: color-mix(in srgb, var(--text-on-accent) 75%, transparent);
+}
+.app-chosen {
+  margin: 6px 0 0;
+  font-size: 0.6875rem;
+  color: var(--text-4);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .link-hint {
   margin-top: 14px;
